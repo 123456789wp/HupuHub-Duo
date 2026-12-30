@@ -1,0 +1,115 @@
+name: Build Duo unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'HupuHub-Duo-source.zip'
+      - '.github/workflows/build-duo-ipa.yml'
+permissions:
+  contents: write
+jobs:
+  ios:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip adapted source
+        run: |
+          set -euo pipefail
+          unzip -q HupuHub-Duo-source.zip
+          ls HupuHub-1.0.84
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Selected: $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable}
+
+      - name: Prepare iOS shell, icons and Info.plist
+        working-directory: HupuHub-1.0.84/flutter_app
+        run: |
+          set -euo pipefail
+          flutter --version
+          if [ ! -f assets/icon.png ]; then
+            cat assets/icon-b64/icon.part*.b64 | base64 -D > assets/icon.png
+          fi
+          for pair in Icon-App-20x20@1x.png:20 Icon-App-20x20@2x.png:40 Icon-App-20x20@3x.png:60 Icon-App-29x29@1x.png:29 Icon-App-29x29@2x.png:58 Icon-App-29x29@3x.png:87 Icon-App-40x40@1x.png:40 Icon-App-40x40@2x.png:80 Icon-App-40x40@3x.png:120 Icon-App-60x60@2x.png:120 Icon-App-60x60@3x.png:180 Icon-App-76x76@1x.png:76 Icon-App-76x76@2x.png:152 Icon-App-83.5x83.5@2x.png:167 Icon-App-1024x1024@1x.png:1024; do
+            f=${pair%%:*}; s=${pair##*:}
+            sips -z $s $s assets/icon.png \
+              --out "ios/Runner/Assets.xcassets/AppIcon.appiconset/$f" >/dev/null || true
+          done
+          LI=ios/Runner/Assets.xcassets/LaunchImage.imageset
+          sips -z 128 128 assets/icon.png --out "$LI/LaunchImage.png" >/dev/null || true
+          sips -z 256 256 assets/icon.png --out "$LI/LaunchImage@2x.png" >/dev/null || true
+          sips -z 384 384 assets/icon.png --out "$LI/LaunchImage@3x.png" >/dev/null || true
+          python3 - <<'PY'
+          import plistlib
+          path = 'ios/Runner/Info.plist'
+          with open(path, 'rb') as f:
+              plist = plistlib.load(f)
+          plist['CFBundleDisplayName'] = 'HupuHub'
+          orientations = [
+              'UIInterfaceOrientationPortrait',
+              'UIInterfaceOrientationPortraitUpsideDown',
+              'UIInterfaceOrientationLandscapeLeft',
+              'UIInterfaceOrientationLandscapeRight',
+          ]
+          plist['UISupportedInterfaceOrientations'] = orientations
+          plist['UISupportedInterfaceOrientations~ipad'] = orientations
+          plist.pop('UIRequiresFullScreen', None)
+          plist.setdefault('NSPhotoLibraryUsageDescription', '用于选择要发布的图片')
+          with open(path, 'wb') as f:
+              plistlib.dump(plist, f)
+          print('Info.plist patched')
+          PY
+          grep "^version:" pubspec.yaml
+
+      - name: Analyze and test Duo layout breakpoints
+        working-directory: HupuHub-1.0.84/flutter_app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
+      - name: Build iOS unsigned
+        working-directory: HupuHub-1.0.84/flutter_app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find HupuHub-1.0.84/flutter_app/build/ios/iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "$APP"; ls -la "$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
+          rm -rf Payload HupuHub-iOS-unsigned.ipa
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -r HupuHub-iOS-unsigned.ipa Payload >/dev/null
+          ls -lh HupuHub-iOS-unsigned.ipa
+          shasum -a 256 HupuHub-iOS-unsigned.ipa | tee HupuHub-iOS-unsigned.ipa.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HupuHub-iOS-Unsigned-Duo
+          path: |
+            HupuHub-iOS-unsigned.ipa
+            HupuHub-iOS-unsigned.ipa.sha256
+          compression-level: 0
+
+      - name: Publish IPA as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="duo-ipa-${{ github.run_number }}"
+          gh release create "$TAG" \
+            HupuHub-iOS-unsigned.ipa HupuHub-iOS-unsigned.ipa.sha256 \
+            --title "HupuHub iPhone Duo unsigned IPA (build ${{ github.run_number }})" \
+            --notes "HupuHub v1.0.84 adapted for iPhone Duo cover and folding inner screen. Unsigned IPA, self-sign with AltStore/SideStore."
+          echo "Release: $TAG"
