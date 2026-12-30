@@ -53,7 +53,7 @@ jobs:
           path = 'ios/Runner/Info.plist'
           with open(path, 'rb') as f:
               plist = plistlib.load(f)
-          plist['CFBundleDisplayName'] = 'Duo足球'
+          plist['CFBundleDisplayName'] = 'HupuHub Duo'
           orientations = [
               'UIInterfaceOrientationPortrait',
               'UIInterfaceOrientationPortraitUpsideDown',
